@@ -185,6 +185,7 @@ def main():
     for c in cards or []:
         print(f'[reply card] {c["title"]} | {c["description"]} | {c["url"]} | '
               f'{"Commons thumbnail" if c["thumb"] else "no image"}')
+        print(f'  [reply text] {c.get("sentence") or "(none)"}')
     if cards is None:
         print('[reply card] lookup could not be made; no replies this time')
     if not REPLY_CARDS:
@@ -228,7 +229,16 @@ def subject_cards(plaque, pick, title):
         return None if any(c is None for c in cards) else cards
     cache = load_json(SUBJECTS_FILE, {})
     if title in cache:
-        return cache[title]
+        cards = cache[title]
+        if any('sentence' not in c for c in cards):
+            # Cached before the reply carried the article's first sentence
+            # (12 November 2026): read each card again from Wikipedia.
+            fresh = [subjects.card_for_url(c['url']) if 'sentence' not in c else c for c in cards]
+            if any(c is None for c in fresh):
+                return None
+            cache[title] = cards = fresh
+            save_json(SUBJECTS_FILE, cache)
+        return cards
     cards = subjects.find(plaque, pick)
     if cards is not None:
         cache[title] = cards
@@ -237,8 +247,9 @@ def subject_cards(plaque, pick, title):
 
 
 def post_cards(client, root, cards):
-    """One reply per subject, each replying to the one before, text empty and
-    the card carrying everything."""
+    """One reply per subject, each replying to the one before: the Wikipedia
+    article's first sentence above its link card (no text for a page that
+    is not Wikipedia)."""
     from atproto import models
     ref = lambda r: models.ComAtprotoRepoStrongRef.Main(uri=r.uri, cid=r.cid)
     parent = root
@@ -251,7 +262,7 @@ def post_cards(client, root, cards):
                 thumb = client.upload_blob(r.stdout).blob
         embed = models.AppBskyEmbedExternal.Main(external=models.AppBskyEmbedExternal.External(
             uri=c['url'], title=c['title'], description=c['description'] or '', thumb=thumb))
-        parent = client.send_post(text='', embed=embed, langs=['en'],
+        parent = client.send_post(text=c.get('sentence') or '', embed=embed, langs=['en'],
                                   reply_to=models.AppBskyFeedPost.ReplyRef(root=ref(root), parent=ref(parent)))
         print(f'  reply card: {c["title"]}')
 

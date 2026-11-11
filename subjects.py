@@ -182,8 +182,44 @@ def via_exact_title(plaque, pick):
     return []
 
 
+# A full stop after one of these does not end the sentence ("St. Leonard,
+# Eastcheap", "c. 1820"); nor does one after a lone capital ("C. R. W. Nevinson"),
+# except the numeral in "World War I."
+ABBREVIATIONS = {'st', 'dr', 'mr', 'mrs', 'ms', 'rev', 'revd', 'sr', 'jr', 'bt', 'c', 'ca', 'co',
+                 'ltd', 'no', 'mt', 'lt', 'col', 'gen', 'capt', 'prof', 'hon', 'bros', 'inc', 'vol',
+                 'fl', 'approx', 'esq', 'sgt', 'cdr', 'cmdr', 'adm', 'gov', 'maj', 'messrs', 'ft',
+                 'vs', 'etc', 'al'}
+SENTENCE_LIMIT = 300             # a Bluesky post's length
+
+
+def first_sentence(extract):
+    """The first sentence of a Wikipedia summary extract, the text of the
+    reply above the link card (his request, 12 November 2026). The REST
+    summary's extract is used rather than TextExtracts' exsentences=1, which
+    keeps pronunciation debris ("Edith Louisa Cavell ( KAV-əl; 4 December
+    1865 ..."). Cut at a word and closed with an ellipsis if it would not fit
+    in a post."""
+    t = re.sub(r'\s+', ' ', extract or '').strip()
+    end = len(t)
+    for m in re.finditer(r'[.!?]["”’)]?(?= ["“‘(]?[A-Z0-9])', t):
+        if t[m.start()] == '.':
+            w = re.search(r'(?:^|[^A-Za-z0-9.])([A-Za-z.]+)$', t[:m.start()])
+            word = (w.group(1) if w else '').split('.')[-1]
+            if word.lower() in ABBREVIATIONS:
+                continue
+            if len(word) == 1 and not (word == 'I' and t[:m.start()].endswith('War I')):
+                continue
+        end = m.end()
+        break
+    t = t[:end]
+    if len(t) > SENTENCE_LIMIT:
+        t = t[:SENTENCE_LIMIT - 1].rsplit(' ', 1)[0].rstrip(',;:–—') + '…'
+    return t
+
+
 def card(title):
-    """Wikipedia's own summary: (url, title, description, commons thumbnail or None)."""
+    """Wikipedia's own summary: (url, title, description, commons thumbnail or
+    None, and the extract's first sentence)."""
     d = curl_json(SUMMARY + urllib.parse.quote(title.replace(' ', '_'), safe=''))
     if not d or d.get('type') == 'disambiguation' or 'content_urls' not in d:
         return None
@@ -194,7 +230,8 @@ def card(title):
         commons_thumb = None
     desc = d.get('description') or (d.get('extract') or '').split('. ')[0]
     return {'url': d['content_urls']['desktop']['page'], 'title': d.get('title') or title,
-            'description': desc, 'thumb': commons_thumb}
+            'description': desc, 'thumb': commons_thumb,
+            'sentence': first_sentence(d.get('extract'))}
 
 
 def card_for_url(url):
@@ -227,7 +264,7 @@ def card_for_url(url):
     desc = meta('og:description') or meta('description')
     if len(desc) > 300:
         desc = desc[:300].rsplit(' ', 1)[0].rstrip(',.;:') + '…'
-    return {'url': url, 'title': title[:300], 'description': desc, 'thumb': None}
+    return {'url': url, 'title': title[:300], 'description': desc, 'thumb': None, 'sentence': ''}
 
 
 def find(plaque, pick):

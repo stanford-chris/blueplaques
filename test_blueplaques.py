@@ -282,5 +282,41 @@ class Subjects(unittest.TestCase):
                                          'extra': []}), {1874, 1935})
 
 
+class FirstSentence(unittest.TestCase):
+    """Real extracts from Wikipedia's summaries, 12 November 2026."""
+
+    def cut(self, text):
+        import subjects as S
+        return S.first_sentence(text)
+
+    def test_plain(self):
+        self.assertEqual(self.cut('Edith Louisa Cavell was a British nurse. She is celebrated for treating '
+                                  'wounded soldiers.'), 'Edith Louisa Cavell was a British nurse.')
+
+    def test_abbreviations_and_initials_do_not_end_it(self):
+        self.assertEqual(self.cut('St. Leonard, Eastcheap, sometimes referred to as St Leonard Milkchurch, '
+                                  'was a parish church in the City of London. Of medieval origin, it was destroyed.'),
+                         'St. Leonard, Eastcheap, sometimes referred to as St Leonard Milkchurch, '
+                         'was a parish church in the City of London.')
+        self.assertEqual(self.cut('Frank Pick Hon. RIBA was a British transport administrator. He was.'),
+                         'Frank Pick Hon. RIBA was a British transport administrator.')
+        self.assertEqual(self.cut('Jane Loudon, also known as Jane C. Loudon, was an English writer. She.'),
+                         'Jane Loudon, also known as Jane C. Loudon, was an English writer.')
+
+    def test_a_decade_and_world_war_i_do_end_it(self):
+        self.assertEqual(self.cut("Al Bowlly was Britain's most popular singer for most of the 1930s. He recorded."),
+                         "Al Bowlly was Britain's most popular singer for most of the 1930s.")
+        self.assertEqual(self.cut('Harold Gillies repaired the faces of soldiers from World War I. He trained.'),
+                         'Harold Gillies repaired the faces of soldiers from World War I.')
+
+    def test_whitespace_and_length(self):
+        self.assertEqual(self.cut('\nThe Pre-Raphaelite Brotherhood  (PRB) was a group. It was.'),
+                         'The Pre-Raphaelite Brotherhood (PRB) was a group.')
+        long = 'Randolph Caldecott was a prolific British artist ' + 'who drew a great deal, ' * 20 + 'and more.'
+        out = self.cut(long)
+        self.assertLessEqual(len(out), 300)
+        self.assertTrue(out.endswith('…') and not out.endswith(',…'))
+
+
 if __name__ == '__main__':
     unittest.main()
