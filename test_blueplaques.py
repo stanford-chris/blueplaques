@@ -317,6 +317,13 @@ class FirstSentence(unittest.TestCase):
         self.assertLessEqual(len(out), 300)
         self.assertTrue(out.endswith('…') and not out.endswith(',…'))
 
+    def test_card_description_blank_under_a_sentence(self):
+        import blueplaques_post as bp
+        self.assertEqual(bp.card_description({'description': 'British nurse',
+                                              'sentence': 'Edith Cavell was a British nurse.'}), '')
+        self.assertEqual(bp.card_description({'description': 'A society page', 'sentence': ''}),
+                         'A society page')
+
 
 if __name__ == '__main__':
     unittest.main()

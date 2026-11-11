@@ -183,7 +183,7 @@ def main():
     print(f'[photo] {pick["file"]}')
     print(f'[plaque] {title}')
     for c in cards or []:
-        print(f'[reply card] {c["title"]} | {c["description"]} | {c["url"]} | '
+        print(f'[reply card] {c["title"]} | {card_description(c) or "(no description)"} | {c["url"]} | '
               f'{"Commons thumbnail" if c["thumb"] else "no image"}')
         print(f'  [reply text] {c.get("sentence") or "(none)"}')
     if cards is None:
@@ -246,6 +246,13 @@ def subject_cards(plaque, pick, title):
     return cards
 
 
+def card_description(c):
+    """Blank when the reply text above the card already carries the article's
+    first sentence, so the two never say the same thing (his call, 12
+    November 2026)."""
+    return '' if c.get('sentence') else (c.get('description') or '')
+
+
 def post_cards(client, root, cards):
     """One reply per subject, each replying to the one before: the Wikipedia
     article's first sentence above its link card (no text for a page that
@@ -261,7 +268,7 @@ def post_cards(client, root, cards):
             if r.returncode == 0 and 2000 < len(r.stdout) <= MAX_IMAGE_BYTES:
                 thumb = client.upload_blob(r.stdout).blob
         embed = models.AppBskyEmbedExternal.Main(external=models.AppBskyEmbedExternal.External(
-            uri=c['url'], title=c['title'], description=c['description'] or '', thumb=thumb))
+            uri=c['url'], title=c['title'], description=card_description(c), thumb=thumb))
         parent = client.send_post(text=c.get('sentence') or '', embed=embed, langs=['en'],
                                   reply_to=models.AppBskyFeedPost.ReplyRef(root=ref(root), parent=ref(parent)))
         print(f'  reply card: {c["title"]}')
