@@ -22,12 +22,17 @@ says /wikipedia/commons/): English Wikipedia's lead image is often a non-free
 option A, 6 October 2026. Otherwise the card goes without an image.
 
 A plaque with no confident match gets no reply, never a guess.
+
+Plaques beyond London (Open Plaques) have no Commons category, so they take
+a third route first: Open Plaques' own subject ids, which Wikidata records
+(P1430) against the person's item and so its English article. An id link,
+not a name match. A subject without one falls back to route 2 by its name.
 """
 
 import re
 import urllib.parse
 
-from plaques import GROUPING, commons, curl_json, strip_html
+from plaques import GROUPING, OP_WIKIDATA_FILE, commons, curl_json, load_json, strip_html
 
 WIKIDATA = 'https://www.wikidata.org/w/api.php'
 ENWIKI = 'https://en.wikipedia.org/w/api.php'
@@ -129,11 +134,11 @@ def via_commons(plaque):
     return found
 
 
-def via_search(plaque, pick):
+def via_search(plaque, pick, name=None):
     """Route 2: a person found by name whose birth and death years are both on
     the plaque."""
     years = plaque_years(pick)
-    name = name_part(plaque['title'])
+    name = name or name_part(plaque['title'])
     if len(years) < 2 or not significant(name):
         return []
     d = curl_json(ENWIKI + '?' + urllib.parse.urlencode(dict(
@@ -267,10 +272,39 @@ def card_for_url(url):
     return {'url': url, 'title': title[:300], 'description': desc, 'thumb': None, 'sentence': ''}
 
 
+def via_open_plaques(plaque, pick):
+    """Route 3, for Open Plaques plaques: [(enwiki title, None)] in the
+    record's order of subjects. None if the Wikidata map has not been
+    harvested."""
+    articles = load_json(OP_WIKIDATA_FILE, None)
+    if articles is None:
+        return None
+    found = []
+    for person in plaque.get('people', []):
+        url = articles.get(person['id'])
+        if url:
+            found.append((urllib.parse.unquote(url.rsplit('/wiki/', 1)[1]).replace('_', ' '), None))
+        else:
+            found += via_search(plaque, pick, person['name'])
+    return found
+
+
 def find(plaque, pick):
     """Up to MAX_SUBJECTS cards, people first. None when a lookup could not
     be made (so the caller can retry later); [] when there is honestly no
     confident match."""
+    if plaque.get('source') == 'openplaques':
+        keep = via_open_plaques(plaque, pick)
+        if keep is None:
+            return None
+        out = []
+        for title in dict.fromkeys(t for t, _ in keep):
+            c = card(title)
+            if c:
+                out.append(c)
+            if len(out) >= MAX_SUBJECTS:
+                break
+        return out
     name = significant(name_part(plaque['title']))
     routed = via_commons(plaque)
     if routed is None:

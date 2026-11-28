@@ -35,10 +35,9 @@ import subprocess
 import sys
 import tempfile
 import threading
-import urllib.parse
 from pathlib import Path
 
-from plaques import (PICKS_FILE, PLAQUES_FILE, USER_AGENT, licence_ok, load_json,
+from plaques import (PICKS_FILE, agent_for, image_url, licence_ok, load_json, load_roster,
                      prose_matches, save_json, second_read_agrees)
 
 MODEL = 'claude-sonnet-5'
@@ -49,7 +48,7 @@ TIMEOUT = 400
 WORKERS = 3
 TOKEN = ('seoulbot', 'claude-oauth-token')        # the scheduled bots' long-lived token
 
-PROMPT = """The files photo1.jpg to photo{n}.jpg in this directory are photographs of ONE commemorative plaque in London, taken by different people. Read each file.
+PROMPT = """The files photo1.jpg to photo{n}.jpg in this directory are photographs of ONE commemorative plaque in {place}, taken by different people. Read each file.
 
 Pick the single photo in which the plaque's full inscription is most clearly readable. Reject photos where the plaque is small in the frame, cut off, blurred, badly angled or obscured, and photos of an unveiling ceremony. Prefer photos in natural colour over ones that have been tinted, posterised or heavily colour-processed, when both are readable.
 
@@ -82,9 +81,30 @@ def candidates(plaque):
     post. Names that carry an inscription come first, since in the sample
     those were nearly always close-ups, and only MAX_PHOTOS are shown."""
     ok = [f for f in plaque['files'] if licence_ok(f['licence'], f['artist'])]
+    if plaque.get('source') == 'openplaques':
+        # Open Plaques tags each photo with its shot: close-ups first, an
+        # untagged photo next, wide shots last, and the dump's own order
+        # within each.
+        rank = {'extreme close up': 0, 'close up': 1, 'close up)': 1, 'medium close up': 2,
+                None: 3, 'medium shot': 4}
+        order = {f['title']: i for i, f in enumerate(plaque['files'])}
+        ok.sort(key=lambda f: (rank.get(f.get('shot'), 5), order[f['title']]))
+        return ok[:MAX_PHOTOS]
     inscr = re.compile(r'lived|born|died|worked|stayed|site of|here', re.I)
     ok.sort(key=lambda f: (not inscr.search(f['title']), 'geograph' in f['title'].lower(), f['title']))
     return ok[:MAX_PHOTOS]
+
+
+def place_of(plaque):
+    """Where the prompt says the plaque is."""
+    if plaque.get('source') != 'openplaques':
+        return 'London'
+    return f"{plaque['town']}, United Kingdom" if plaque.get('town') else 'the United Kingdom'
+
+
+def label(title):
+    """A roster key as a log line shows it."""
+    return title.removeprefix('Category:')
 
 
 def signature(files):
@@ -92,22 +112,23 @@ def signature(files):
 
 
 def thumb(title, width=WIDTH):
-    name = title.removeprefix('File:').replace(' ', '_')
-    return ('https://commons.wikimedia.org/wiki/Special:FilePath/'
-            f'{urllib.parse.quote(name)}?width={width}')
+    return image_url({'title': title}, width)
+
+
+def fetch(url, out):
+    r = subprocess.run(['curl', '-sL', '-A', agent_for(url), '--max-time', '90', '-o', str(out), url],
+                       capture_output=True)
+    return r.returncode == 0 and out.exists() and out.stat().st_size >= 2000
 
 
 def ask(plaque, files, env):
     """One model call. Returns (record, None) or (None, reason)."""
     with tempfile.TemporaryDirectory() as td:
         for i, f in enumerate(files, 1):
-            out = Path(td, f'photo{i}.jpg')
-            r = subprocess.run(['curl', '-sL', '-A', USER_AGENT, '--max-time', '90',
-                                '-o', str(out), thumb(f['title'])], capture_output=True)
-            if r.returncode != 0 or not out.exists() or out.stat().st_size < 2000:
+            if not fetch(image_url(f, WIDTH), Path(td, f'photo{i}.jpg')):
                 return None, f'could not fetch {f["title"]}'
         try:
-            r = subprocess.run(['claude', '-p', *CONFINED, '--model', MODEL, PROMPT.format(n=len(files))],
+            r = subprocess.run(['claude', '-p', *CONFINED, '--model', MODEL, PROMPT.format(n=len(files), place=place_of(plaque))],
                                capture_output=True, text=True, cwd=td, env=env,
                                stdin=subprocess.DEVNULL, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -134,6 +155,8 @@ def ask(plaque, files, env):
         rec.update(ok=False, file=None, reason='model found no readable photo')
         return rec, None
     rec['file'] = files[n - 1]['title']
+    if files[n - 1].get('image'):
+        rec['image'] = files[n - 1]['image']     # Geograph and Flickr: the verify reads this
     if not rec['prose'] or not prose_matches(rec['lines'], rec['prose'],
                                              [rec['scheme_rim']] + rec['extra']):
         rec.update(ok=False, reason='prose does not match the transcription word for word')
@@ -164,10 +187,7 @@ def verify(rec, env):
     made, which is not a verdict."""
     from plaques import second_read_agrees
     with tempfile.TemporaryDirectory() as td:
-        out = Path(td, 'photo.jpg')
-        r = subprocess.run(['curl', '-sL', '-A', USER_AGENT, '--max-time', '90', '-o', str(out),
-                            thumb(rec['file'])], capture_output=True)
-        if r.returncode != 0 or not out.exists() or out.stat().st_size < 2000:
+        if not fetch(rec.get('image') or thumb(rec['file']), Path(td, 'photo.jpg')):
             return None, f'could not fetch {rec["file"]}'
         try:
             r = subprocess.run(['claude', '-p', *CONFINED, '--model', MODEL, VERIFY_PROMPT],
@@ -227,9 +247,9 @@ def main():
         print(f'{changed} picks changed; {sum(1 for r in picks.values() if r.get("ok"))} of {len(picks)} usable.')
         return
 
-    plaques = load_json(PLAQUES_FILE, {})
+    plaques = load_roster()
     if not plaques:
-        sys.exit(f'No roster at {PLAQUES_FILE}: run blueplaques_harvest.py first.')
+        sys.exit(f'No roster: run blueplaques_harvest.py first.')
     picks = load_json(PICKS_FILE, {})
 
     if args.verify:
@@ -248,7 +268,7 @@ def main():
             with _lock:
                 if ok is None:
                     state['run'] += 1
-                    print(f'  NOT CHECKED {title[9:]}: {why}')
+                    print(f'  NOT CHECKED {label(title)}: {why}')
                     if state['run'] >= 3:
                         stop.set()
                     return
@@ -256,7 +276,7 @@ def main():
                 picks[title]['verified'] = ok
                 picks[title]['verify_reason'] = why
                 save_json(PICKS_FILE, picks)
-                print(f'  {"ok " if ok else "NO "} {title[9:]}' + ('' if ok else f' ({why})'))
+                print(f'  {"ok " if ok else "NO "} {label(title)}' + ('' if ok else f' ({why})'))
 
         with cf.ThreadPoolExecutor(WORKERS) as ex:
             list(ex.map(check, todo))
@@ -295,14 +315,14 @@ def main():
             if err:
                 failures['run'] += 1
                 failures['total'] += 1
-                print(f'  NOT CHECKED {p["title"][9:]}: {err}')
+                print(f'  NOT CHECKED {label(p["title"])}: {err}')
                 if failures['run'] >= 3:
                     stop.set()
                 return
             failures['run'] = 0
             picks[p['title']] = rec
             save_json(PICKS_FILE, picks)
-            print(f'  {"ok " if rec["ok"] else "NO "} {p["title"][9:]}'
+            print(f'  {"ok " if rec["ok"] else "NO "} {label(p["title"])}'
                   + ('' if rec['ok'] else f' ({rec["reason"]})'))
 
     with cf.ThreadPoolExecutor(WORKERS) as ex:

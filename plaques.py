@@ -24,8 +24,13 @@ DATA = HERE / 'data'
 PLAQUES_FILE = DATA / 'plaques.json'
 PICKS_FILE = DATA / 'picks.json'
 STATE_FILE = DATA / 'post_state.json'
+UK_FILE = DATA / 'plaques_uk.json'              # beyond London, from blueplaques_harvest_uk.py
+OP_WIKIDATA_FILE = DATA / 'op_wikidata.json'    # Open Plaques subject id -> enwiki URL
 
 USER_AGENT = 'blueplaques-bot/0.1 (https://bsky.app/profile/blueplaques.bsky.social; stanfordc+claude@mac.com)'
+# Wikimedia's policy asks a bot's User-Agent for contact details; Geograph and
+# Flickr do not, so they are sent this one, with no address in it.
+PLAIN_AGENT = 'blueplaques-bot/0.1 (https://bsky.app/profile/blueplaques.bsky.social)'
 COMMONS_API = 'https://commons.wikimedia.org/w/api.php'
 ROOT_CATEGORY = 'Category:Blue plaques in London'
 
@@ -50,10 +55,17 @@ NOT_BOROUGHS = {'London', 'London by borough', 'Bloomsbury', 'Hampstead',
 # ------------------------------------------------------------- the network
 
 
+def agent_for(url):
+    """The User-Agent for a host: the one with contact details for Wikimedia
+    only."""
+    host = urllib.parse.urlparse(url).netloc
+    return USER_AGENT if host.endswith(('wikimedia.org', 'wikipedia.org', 'wikidata.org')) else PLAIN_AGENT
+
+
 def curl_json(url, timeout=60):
     """curl, not urllib: this Python's SSL stack fails certificate checks
     here (reference_py313_ssl_urllib). Returns None on any failure."""
-    r = subprocess.run(['curl', '-s', '-A', USER_AGENT, '--max-time', str(timeout), url],
+    r = subprocess.run(['curl', '-s', '-A', agent_for(url), '--max-time', str(timeout), url],
                        capture_output=True, text=True)
     if r.returncode != 0:
         return None
@@ -81,6 +93,33 @@ def save_json(path, obj):
     tmp = path.with_name(path.name + '.tmp')
     tmp.write_text(json.dumps(obj, indent=1, ensure_ascii=False))
     os.replace(tmp, path)
+
+
+def load_roster():
+    """London (Commons' tree) and, once harvested, the rest of the UK (Open
+    Plaques), as one dict. The keys never collide: 'Category:...' against
+    'openplaques:<id>'."""
+    roster = load_json(PLAQUES_FILE, {})
+    roster.update(load_json(UK_FILE, {}))
+    return roster
+
+
+def image_url(photo, width=1200):
+    """Where to fetch a photo. Commons renders any width; Geograph and
+    Flickr give one fixed size, recorded at harvest (640 and 1024 pixels)."""
+    if photo.get('image'):
+        return photo['image']
+    name = photo['title'].removeprefix('File:').replace(' ', '_')
+    return ('https://commons.wikimedia.org/wiki/Special:FilePath/'
+            f'{urllib.parse.quote(name)}?width={width}')
+
+
+def op_town(area):
+    """Open Plaques' area, 'Thirsk, North Yorkshire, England', as its town.
+    Only the first part: the county part is often wrong in the dump ("Leeds,
+    Derbyshire", "Oxford, West Berkshire", 15 November 2026)."""
+    name = (area or {}).get('name') or ''
+    return name.split(',')[0].strip()
 
 
 # ---------------------------------------------------------------- licences
@@ -393,9 +432,10 @@ def compose(plaque, pick):
     without atproto and printed in a dry run exactly as it will read."""
     files = {f['title']: f for f in plaque['files']}
     photo = files[pick['file']]
-    details = best_details(plaque['files'], pick['file'])
+    details = place_details(plaque, pick['file'])
     rim = pick.get('scheme_rim')
     rim_scheme = rim.title() if rim and rim.isupper() else rim
+    op = plaque.get('source') == 'openplaques'
 
     parts = []
     address = details.get('address')
@@ -404,7 +444,10 @@ def compose(plaque, pick):
     line = scheme_line(details, rim_scheme)
     if line:
         parts.append(('text', curl_quotes(line) + '\n', None))
-    lat, lon = photo.get('lat'), photo.get('lon')
+    # Open Plaques' own position is of the plaque; a photo's is of the camera.
+    lat, lon = (plaque.get('lat'), plaque.get('lon')) if op else (None, None)
+    if lat is None:
+        lat, lon = photo.get('lat'), photo.get('lon')
     if lat is None:
         for f in plaque['files']:
             if f.get('lat') is not None:
@@ -416,9 +459,17 @@ def compose(plaque, pick):
     parts.append(('text', '\nPhoto: ', None))
     parts.append(('link', curl_quotes(credit_name(photo['artist'])), photo['page']))
     parts.append(('text', f', {photo["licence"]}\n', None))
-    tags = ['BluePlaques', 'London']
-    if plaque.get('borough'):
-        tags.append(tag_slug(plaque['borough']))
+    if op:
+        # The credit promised to Open Plaques: its record of the plaque, as
+        # a link a reader follows. The bot itself never fetches the site.
+        parts.append(('text', 'Record: ', None))
+        parts.append(('link', 'Open Plaques', plaque['uri']))
+        parts.append(('text', '\n', None))
+        tags = ['BluePlaques'] + ([tag_slug(plaque['town'])] if plaque.get('town') else [])
+    else:
+        tags = ['BluePlaques', 'London']
+        if plaque.get('borough'):
+            tags.append(tag_slug(plaque['borough']))
     for i, t in enumerate(tags):
         if i:
             parts.append(('text', ' ', None))
@@ -461,5 +512,21 @@ def postable(plaque, pick):
     parts = compose(plaque, pick)
     text = render(parts)
     has_place = any(k == 'link' and t == '📍 Map' for k, t, _ in parts) or bool(
-        best_details(plaque['files'], pick['file']).get('address'))
+        place_details(plaque, pick['file']).get('address'))
     return has_place and len(text) <= MAX_CHARS
+
+
+def place_details(plaque, picked_title):
+    """Address, scheme and date. London's come from the Commons descriptions;
+    the rest of the UK's from Open Plaques' record, with the town added to
+    the address unless it already names it."""
+    if plaque.get('source') != 'openplaques':
+        return best_details(plaque['files'], picked_title)
+    address, town = plaque.get('address', '').strip().rstrip(','), plaque.get('town', '')
+    if town and town.lower() not in address.lower():
+        address = f'{address}, {town}' if address else town
+    out = {'address': address}
+    if plaque.get('scheme'):
+        out['scheme'] = plaque['scheme']
+        out['when'] = plaque.get('when', '')
+    return out

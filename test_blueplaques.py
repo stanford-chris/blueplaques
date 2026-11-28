@@ -325,5 +325,145 @@ class FirstSentence(unittest.TestCase):
                          'A society page')
 
 
+def op_plaque(**kw):
+    """An Open Plaques record as blueplaques_harvest_uk.py writes it: the real
+    Cross Keys, Thirsk (id 11016) in the 15 November 2026 dump."""
+    f = {'title': 'flickr:22460471452', 'source': 'flickr',
+         'page': 'https://www.flickr.com/photos/harriyott/22460471452/', 'artist': 'Simon Harriyott',
+         'licence': 'CC BY 2.0', 'description': 'Cross Keys', 'lat': None, 'lon': None,
+         'image': 'https://live.staticflickr.com/595/22460471452_9ca3908f72_b.jpg', 'shot': None}
+    p = {'title': 'Cross Keys, Thirsk blue plaque', 'source': 'openplaques', 'borough': None,
+         'town': 'Thirsk', 'uri': 'https://openplaques.org/plaques/11016',
+         'address': 'Cross Keys Public House, Kirkgate', 'scheme': 'Thirsk Town Council', 'when': '',
+         'lat': 54.23366, 'lon': -1.34498, 'people': [{'id': '22287', 'name': 'Cross Keys, Thirsk'}],
+         'files': [f]}
+    p.update(kw)
+    return p
+
+
+class OpenPlaques(unittest.TestCase):
+    def op_pick(self):
+        return pick(file='flickr:22460471452', scheme_rim='')
+
+    def test_post_reads_as_designed(self):
+        self.assertEqual(P.render(P.compose(op_plaque(), self.op_pick())),
+                         'Cross Keys Public House, Kirkgate, Thirsk\n'
+                         'Thirsk Town Council plaque.\n'
+                         '📍 Map\n'
+                         '\nPhoto: Simon Harriyott, CC BY 2.0\n'
+                         'Record: Open Plaques\n'
+                         '#BluePlaques #Thirsk')
+
+    def test_links_tags_and_plaque_position(self):
+        parts = P.compose(op_plaque(), self.op_pick())
+        links = {t: u for k, t, u in parts if k == 'link'}
+        self.assertEqual(links['📍 Map'], 'https://www.google.com/maps?q=54.23366,-1.34498')
+        self.assertEqual(links['Open Plaques'], 'https://openplaques.org/plaques/11016')
+        self.assertEqual([u for k, _, u in parts if k == 'tag'], ['BluePlaques', 'Thirsk'])
+
+    def test_town_not_repeated_and_year_shown(self):
+        d = P.place_details(op_plaque(address='High Street, Thirsk', when='2010'), 'x')
+        self.assertEqual(d, {'address': 'High Street, Thirsk', 'scheme': 'Thirsk Town Council',
+                             'when': '2010'})
+        self.assertEqual(P.scheme_line(d), 'Thirsk Town Council plaque, put up in 2010.')
+
+    def test_postable_without_photo_position(self):
+        self.assertTrue(P.postable(op_plaque(), self.op_pick()))
+        self.assertFalse(P.postable(op_plaque(files=[dict(op_plaque()['files'][0],
+                                                          licence='All Rights Reserved')]),
+                                    self.op_pick()))
+
+    def test_flickr_licence_strings(self):
+        self.assertTrue(P.licence_ok('CC BY-SA 2.0', 'x'))
+        self.assertTrue(P.licence_ok('Public Domain Mark', ''))
+        self.assertTrue(P.licence_ok('Public Domain Dedication (CC0)', ''))
+        for refused in ('All Rights Reserved', 'No known copyright restrictions',
+                        'CC BY-NC-SA 4.0', 'CC BY-ND 2.0', ''):
+            self.assertFalse(P.licence_ok(refused, 'x'), refused)
+
+    def test_town_from_area(self):
+        self.assertEqual(P.op_town({'name': 'Leeds, Derbyshire, England'}), 'Leeds')
+        self.assertEqual(P.op_town(None), '')
+
+    def test_image_urls(self):
+        import blueplaques_post as bp
+        self.assertEqual(bp.image_urls(op_plaque()['files'][0]), [
+            'https://live.staticflickr.com/595/22460471452_9ca3908f72_b.jpg',
+            'https://live.staticflickr.com/595/22460471452_9ca3908f72_c.jpg',
+            'https://live.staticflickr.com/595/22460471452_9ca3908f72_z.jpg'])
+        self.assertEqual(bp.image_urls({'title': 'File:A b.jpg'})[0],
+                         'https://commons.wikimedia.org/wiki/Special:FilePath/A_b.jpg?width=1600')
+
+    def test_no_contact_address_outside_wikimedia(self):
+        self.assertIn('@', P.agent_for('https://commons.wikimedia.org/w/api.php'))
+        self.assertIn('@', P.agent_for('https://query.wikidata.org/sparql'))
+        self.assertNotIn('@', P.agent_for('https://www.flickr.com/services/oembed/'))
+        self.assertNotIn('@', P.agent_for('https://api.geograph.org.uk/api/oembed'))
+
+    def test_close_ups_first(self):
+        import blueplaques_pick as pk
+        base = op_plaque()['files'][0]
+        files = [dict(base, title='a', shot='long shot'), dict(base, title='b', shot=None),
+                 dict(base, title='c', shot='close up'), dict(base, title='d', shot='extreme close up')]
+        self.assertEqual([f['title'] for f in pk.candidates(op_plaque(files=files))], ['d', 'c', 'b', 'a'])
+        self.assertEqual(pk.place_of(op_plaque()), 'Thirsk, United Kingdom')
+        self.assertEqual(pk.place_of({'title': 'Category:X'}), 'London')
+
+
+class HarvestUK(unittest.TestCase):
+    def setUp(self):
+        import blueplaques_harvest_uk as H
+        self.H = H
+
+    def test_photo_keys(self):
+        k = self.H.photo_key
+        self.assertEqual(k('https://commons.wikimedia.org/wiki/Special:FilePath/Bunter_738.JPG?width=250'),
+                         'File:Bunter 738.JPG')
+        self.assertEqual(k('https://s1.geograph.org.uk/geophotos/04/22/17/4221749_c9ace5ce_120x120.jpg'),
+                         'geograph:4221749')
+        self.assertEqual(k('https://farm1.staticflickr.com/595/22460471452_9ca3908f72_m.jpg'),
+                         'flickr:22460471452')
+        self.assertIsNone(k('https://example.com/x.jpg'))
+
+    def test_dump_refusals(self):
+        self.assertTrue(self.H.dump_refuses('&copy; X on Flickr CC BY-NC-SA 2.0'))
+        self.assertTrue(self.H.dump_refuses('&copy; X on Flickr All Rights Reserved'))
+        self.assertFalse(self.H.dump_refuses('&copy; Mike Kirby on Geograph CC BY-SA 2.0'))
+
+    def test_licence_from_url_and_short_url(self):
+        self.assertEqual(self.H.cc_from_url('http://creativecommons.org/licenses/by-sa/2.0/'), 'CC BY-SA 2.0')
+        self.assertEqual(self.H.cc_from_url('https://creativecommons.org/publicdomain/zero/1.0/'), 'CC0')
+        self.assertEqual(self.H.b58(22460471452), 'AdKMDN')      # Flickr's own short URL for it
+
+    def test_erected(self):
+        self.assertEqual(self.H.erected('1997-07-10'), '10 July 1997')
+        self.assertEqual(self.H.erected('2017-01-01'), '2017')
+        self.assertEqual(self.H.erected(None), '')
+
+    def test_london_is_left_out(self):
+        rings = self.H.london_rings()
+        twickenham = {'id': 110, 'latitude': 51.44971, 'longitude': -0.31659}
+        thirsk = {'id': 11016, 'latitude': 54.23366, 'longitude': -1.34498}
+        self.assertTrue(self.H.in_london(twickenham, set(), rings))
+        self.assertFalse(self.H.in_london(thirsk, set(), rings))
+        self.assertTrue(self.H.in_london(thirsk, {11016}, rings))
+        self.assertTrue(self.H.in_london({'id': 1, 'latitude': None,
+                                          'area': {'name': 'Purley, Croydon, England'}}, set(), rings))
+        self.assertFalse(self.H.in_london({'id': 1, 'latitude': None,
+                                           'area': {'name': 'Leeds, Derbyshire, England'}}, set(), rings))
+
+
+class Alternation(unittest.TestCase):
+    def test_london_and_uk_take_turns(self):
+        import blueplaques_post as bp
+        plaques = {'Category:A': {}, 'Category:B': {}, 'openplaques:1': {}, 'openplaques:2': {}}
+        state = {'posted': ['Category:A'], 'order': ['Category:A', 'Category:B']}
+        q = bp.queue_of(plaques, state)
+        self.assertTrue(bp.is_uk(q[0]) and bp.is_uk(q[1]) and q[2:] == ['Category:A', 'Category:B'])
+        state['posted'].append('openplaques:2')
+        self.assertEqual(bp.queue_of(plaques, state)[0], 'Category:A')
+        self.assertEqual(bp.queue_of(plaques, {'posted': [], 'order': []})[0][:12], 'openplaques:')
+
+
 if __name__ == '__main__':
     unittest.main()
