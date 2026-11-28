@@ -367,6 +367,12 @@ class OpenPlaques(unittest.TestCase):
                              'when': '2010'})
         self.assertEqual(P.scheme_line(d), 'Thirsk Town Council plaque, put up in 2010.')
 
+    def test_date_without_a_scheme(self):
+        d = P.place_details(op_plaque(scheme='', when='10 July 1997'), 'x')
+        self.assertEqual(P.scheme_line(d), 'Put up on 10 July 1997.')
+        self.assertEqual(P.scheme_line({'when': '1997'}), 'Put up in 1997.')
+        self.assertEqual(P.scheme_line(P.place_details(op_plaque(scheme='', when=''), 'x')), '')
+
     def test_postable_without_photo_position(self):
         self.assertTrue(P.postable(op_plaque(), self.op_pick()))
         self.assertFalse(P.postable(op_plaque(files=[dict(op_plaque()['files'][0],

@@ -410,9 +410,13 @@ def tag_slug(name):
 
 def scheme_line(details, rim_scheme=None):
     scheme = details.get('scheme') or rim_scheme
-    if not scheme:
-        return ''
     when = details.get('when', '')
+    if not scheme:
+        # Open Plaques sometimes has a date and no scheme, and nothing is
+        # printed on the plaque to name one (21 of 922 on 28 November 2026).
+        if re.fullmatch(r'\d{4}', when):
+            return f'Put up in {when}.'
+        return f'Put up on {when}.' if when else ''
     earlier = details.get('earlier')
     if earlier:
         line = f'{scheme}, {when}.' if when else f'{scheme}.'
@@ -528,5 +532,6 @@ def place_details(plaque, picked_title):
     out = {'address': address}
     if plaque.get('scheme'):
         out['scheme'] = plaque['scheme']
-        out['when'] = plaque.get('when', '')
+    if plaque.get('when'):
+        out['when'] = plaque['when']
     return out
